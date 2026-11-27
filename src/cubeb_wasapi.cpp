@@ -1541,7 +1541,17 @@ static unsigned int __stdcall wasapi_stream_render_loop(LPVOID stream)
       }
       XASSERT(stm->output_client || stm->input_client);
       LOG("Reconfiguring the stream");
-      /* Close the stream */
+      /* Save pre-reconfigure state so we can roll back on failure. The
+         essential members — stream params and device IDs — are preserved
+         across close_wasapi_stream; we snapshot the pieces that
+         close_wasapi_stream mutates or setup_wasapi_stream overwrites. */
+      cubeb_stream_params saved_input_mix_params = stm->input_mix_params;
+      cubeb_stream_params saved_output_mix_params = stm->output_mix_params;
+      uint32_t saved_input_buffer_frame_count = stm->input_buffer_frame_count;
+      uint32_t saved_output_buffer_frame_count = stm->output_buffer_frame_count;
+      uint64_t saved_total_frames_written = stm->total_frames_written;
+      uint64_t saved_frames_written = stm->frames_written;
+
       if (stm->output_client) {
         stm->output_client->Stop();
         LOG("Output stopped.");
@@ -1552,28 +1562,33 @@ static unsigned int __stdcall wasapi_stream_render_loop(LPVOID stream)
       }
       close_wasapi_stream(stm);
       LOG("Stream closed.");
-      /* Reopen a stream and start it immediately. This will automatically
-          pick the new default device for this role. */
       int r = setup_wasapi_stream(stm);
       if (r != CUBEB_OK) {
-        LOG("Error setting up the stream during reconfigure.");
-        /* Don't destroy the stream here, since we expect the caller to do
-            so after the error has propagated via the state callback. */
-        is_playing = false;
-        hr = E_FAIL;
-        continue;
+        LOG("Error setting up the stream during reconfigure, rolling back.");
+        /* Restore the pre-reconfigure state that close_wasapi_stream /
+           setup_wasapi_stream mutated, then try to recreate the old stream. */
+        stm->input_mix_params = saved_input_mix_params;
+        stm->output_mix_params = saved_output_mix_params;
+        stm->input_buffer_frame_count = saved_input_buffer_frame_count;
+        stm->output_buffer_frame_count = saved_output_buffer_frame_count;
+        stm->total_frames_written = saved_total_frames_written;
+        stm->frames_written = saved_frames_written;
+
+        r = setup_wasapi_stream(stm);
+        if (r != CUBEB_OK) {
+          LOG("Rollback setup also failed.");
+          is_playing = false;
+          hr = E_FAIL;
+          continue;
+        }
+        LOG("Rollback successful, resuming with previous configuration.");
+        /* Fall through to start the restored stream on both sides. */
       }
       LOG("Stream setup successfuly.");
       XASSERT(stm->output_client || stm->input_client);
-      if (stm->output_client) {
-        hr = stm->output_client->Start();
-        if (FAILED(hr)) {
-          LOG("Error starting output after reconfigure, error: %lx", hr);
-          is_playing = false;
-          continue;
-        }
-        LOG("Output started after reconfigure.");
-      }
+      /* Start input before output so capture is armed when the render
+         side begins producing frames.  Both directions then advance from
+         the same post-reconfigure frame boundary. */
       if (stm->input_client) {
         hr = stm->input_client->Start();
         if (FAILED(hr)) {
@@ -1582,6 +1597,15 @@ static unsigned int __stdcall wasapi_stream_render_loop(LPVOID stream)
           continue;
         }
         LOG("Input started after reconfigure.");
+      }
+      if (stm->output_client) {
+        hr = stm->output_client->Start();
+        if (FAILED(hr)) {
+          LOG("Error starting output after reconfigure, error: %lx", hr);
+          is_playing = false;
+          continue;
+        }
+        LOG("Output started after reconfigure.");
       }
       break;
     }
