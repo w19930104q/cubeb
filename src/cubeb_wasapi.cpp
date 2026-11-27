@@ -1346,6 +1346,8 @@ refill_callback_duplex(cubeb_stream * stm)
     return false;
   }
 
+  sync_frames_written_with_clock(stm);
+
   stm->total_output_frames += output_frames;
 
   ALOGV("in: %llu, out: %llu, missing: %ld, ratio: %f",
@@ -1425,6 +1427,37 @@ refill_callback_input(cubeb_stream * stm)
   return !stm->draining;
 }
 
+/* When the stream has underrun (output_frames == 0 for multiple callbacks),
+   the audio clock keeps advancing while frames_written stays frozen.  After
+   recovery the two diverge and get_position reports wrong values.  Fix the
+   accounting so that underrun statistics, timestamps and subsequent data
+   submission all use the same device clock. */
+static void
+sync_frames_written_with_clock(cubeb_stream * stm)
+{
+  if (!stm->audio_clock) {
+    return;
+  }
+
+  UINT64 freq;
+  if (FAILED(stm->audio_clock->GetFrequency(&freq)) || freq == 0) {
+    return;
+  }
+
+  UINT64 pos;
+  if (FAILED(stm->audio_clock->GetPosition(&pos, NULL))) {
+    return;
+  }
+
+  UINT64 clock_frames = static_cast<UINT64>(
+      static_cast<double>(pos) * stm->output_mix_params.rate / freq);
+
+  auto_lock lock(stm->stream_reset_lock);
+  if (clock_frames > stm->frames_written) {
+    stm->frames_written = clock_frames;
+  }
+}
+
 bool
 refill_callback_output(cubeb_stream * stm)
 {
@@ -1443,6 +1476,8 @@ refill_callback_output(cubeb_stream * stm)
   if (stm->draining || output_frames == 0) {
     return true;
   }
+  sync_frames_written_with_clock(stm);
+  stm->total_output_frames += output_frames;
 
   long got = refill(stm, nullptr, 0, output_buffer, output_frames);
 
