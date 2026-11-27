@@ -76,4 +76,21 @@ struct cubeb_ops {
       cubeb_device_collection_changed_callback callback, void * user_ptr);
 };
 
+/* Bump the stream serial to invalidate any in-flight callbacks that
+ * were dispatched before the current lifecycle transition (stop, drain,
+ * error, destroy).  Callers should compare the serial they captured
+ * before a callback with the stream's current serial to decide whether
+ * the callback is still valid for the active session. */
+static inline uint64_t
+cubeb_stream_serial(cubeb_stream * stm)
+{
+  return stm->stream_serial;
+}
+
+static inline void
+cubeb_stream_bump_serial(cubeb_stream * stm)
+{
+  stm->stream_serial++;
+}
+
 #endif /* CUBEB_INTERNAL_0eb56756_4e20_4404_a76d_42bf88cd15a5 */

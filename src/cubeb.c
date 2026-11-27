@@ -26,6 +26,10 @@ struct cubeb_stream {
    */
   struct cubeb * context;
   void * user_ptr;
+  /* Incremented when the stream stops or is destroyed, so that any
+   * in-flight or late data/state callbacks can detect they refer to a
+   * past session and be safely discarded. */
+  uint64_t stream_serial;
 };
 
 #if defined(USE_PULSE)

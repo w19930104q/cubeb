@@ -331,6 +331,8 @@ struct cubeb_stream {
   /* Note: Must match cubeb_stream layout in cubeb.c. */
   cubeb * context = nullptr;
   void * user_ptr = nullptr;
+  /* Match cubeb_stream layout in cubeb.c. */
+  uint64_t stream_serial = 0;
   /**/
 
   /* Mixer pameters. We need to convert the input stream to this
